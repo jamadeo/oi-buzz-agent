@@ -178,34 +178,34 @@ mod tests {
     const CHANNEL_TURN: &str = r#"<context>
 Scope: channel
 Session scope: channel
-Channel: general (#7fb9b199-4878-4a30-bfe4-f34a67819531)
+Channel: general (#11111111-2222-3333-4444-555555555555)
 Hint: Use `buzz messages get --channel <UUID>` for recent messages if needed.
-IMPORTANT: This is a new top-level message. For ordinary replies in this turn, use `--reply-to 60863b3741bd975288e7990291db783b3e6817f6bd8a2163625b34abf0202c1e` on `buzz messages send` — the triggering message is the thread root.
+IMPORTANT: This is a new top-level message. For ordinary replies in this turn, use `--reply-to bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` on `buzz messages send` — the triggering message is the thread root.
 </context>
 <conversation-context included="1" total="2" truncated="false">
-[1] Jack (32e042ba25fe6622a003328617db46aaf2b46f8127b1f4e3ab4701355a479d26) (2026-12-01T18:58:33+00:00): first line
+[1] Jack (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) (2026-12-01T18:58:33+00:00): first line
 second line
 </conversation-context>
 <buzz-event type="@mention">
-Event ID: 60863b3741bd975288e7990291db783b3e6817f6bd8a2163625b34abf0202c1e
-Channel: general (#7fb9b199-4878-4a30-bfe4-f34a67819531)
+Event ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+Channel: general (#11111111-2222-3333-4444-555555555555)
 Kind: 9
-From: Jack (npub: npub1abc, hex: 32e042ba25fe6622a003328617db46aaf2b46f8127b1f4e3ab4701355a479d26)
+From: Jack (npub: npub1abc, hex: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
 Time: 2026-12-01T19:00:42+00:00
 Content: hello @Cobble
 what's up
-Tags: [["h","7fb9b199-4878-4a30-bfe4-f34a67819531"]]
+Tags: [["h","11111111-2222-3333-4444-555555555555"]]
 Parsed: mentions=[Cobble (ddac)]
 </buzz-event>"#;
 
     #[test]
     fn parses_channel_turn() {
         let t = parse_turn(CHANNEL_TURN).unwrap();
-        assert_eq!(t.route.channel_id.as_deref(), Some("7fb9b199-4878-4a30-bfe4-f34a67819531"));
+        assert_eq!(t.route.channel_id.as_deref(), Some("11111111-2222-3333-4444-555555555555"));
         assert_eq!(t.route.channel_name.as_deref(), Some("general"));
         assert_eq!(
             t.route.reply_to.as_deref(),
-            Some("60863b3741bd975288e7990291db783b3e6817f6bd8a2163625b34abf0202c1e")
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
         assert_eq!(t.history, vec![Line { from: "Jack".into(), content: "first line\nsecond line".into() }]);
         assert_eq!(t.events, vec![Line { from: "Jack".into(), content: "hello @Cobble\nwhat's up".into() }]);
@@ -219,7 +219,7 @@ Parsed: mentions=[Cobble (ddac)]
     fn dm_without_reply_to() {
         let dm = CHANNEL_TURN
             .replace("general (#", "DM (#")
-            .replace("--reply-to 6086", "--reply-two 6086");
+            .replace("--reply-to bbbb", "--reply-two bbbb");
         let t = parse_turn(&dm).unwrap();
         assert_eq!(t.route.reply_to, None);
         assert!(render_for_model(&t, false).starts_with("New message in a direct message:"));

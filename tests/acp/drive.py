@@ -37,12 +37,12 @@ for i, text in enumerate(messages):
     eid = f"{i:064x}"
     prompt = f"""<context>
 Scope: channel
-Channel: general (#7fb9b199-4878-4a30-bfe4-f34a67819531)
+Channel: general (#11111111-2222-3333-4444-555555555555)
 IMPORTANT: This is a new top-level message. For ordinary replies in this turn, use `--reply-to {eid}` on `buzz messages send`.
 </context>
 <buzz-event type="@mention">
 Event ID: {eid}
-Channel: general (#7fb9b199-4878-4a30-bfe4-f34a67819531)
+Channel: general (#11111111-2222-3333-4444-555555555555)
 Kind: 9
 From: Jack (npub: npub1test, hex: {'3'*64})
 Time: 2026-12-01T19:00:42+00:00
