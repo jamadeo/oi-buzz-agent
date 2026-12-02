@@ -28,6 +28,11 @@ pub struct Turn {
     pub route: Route,
     /// Earlier messages buzz-acp included for context.
     pub history: Vec<Line>,
+    /// Message(s) from a turn that was cancelled because new ones arrived
+    /// (buzz-acp re-sends them with the new message).
+    pub interrupted: Vec<Line>,
+    /// The new message replaces the interrupted request rather than adding to it.
+    pub superseded: bool,
     /// The message(s) this turn is about.
     pub events: Vec<Line>,
 }
@@ -36,10 +41,15 @@ static CHANNEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^Channel: (.*?) \(#([0-9a-fA-F-]{36})\)\s*$").unwrap());
 static REPLY_TO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"--reply-to ([0-9a-f]{64})").unwrap());
-static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)<(context|conversation-context|buzz-event)\b[^>]*>\n?(.*?)</(?:context|conversation-context|buzz-event)>")
-        .unwrap()
-});
+/// Any `<tag ...>body</tag>` section. buzz-acp uses several event tags:
+/// `buzz-event`, `buzz-events`, and, for a turn re-sent after a cancel,
+/// `what-you-were-working-on` / `previous-request-interrupted-before-completion`
+/// (the earlier request) plus `new-message-arrived-while-you-were-working` /
+/// `new-request-supersedes-previous` (the new one).
+static BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<([a-z][a-z-]*)\b[^>]*>\n?(.*?)</([a-z][a-z-]*)>").unwrap());
+/// Separator between events inside a multi-event block.
+static EVENT_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^--- Event \d+ \([^)]*\) ---\s*$").unwrap());
 static HISTORY_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // [1] Jack (32e0…hex) (2026-12-01T18:58:33+00:00): hello
     Regex::new(r"^\[\d+\] (.*?) \([0-9a-f]{64}\) \([^)]*\): ?(.*)$").unwrap()
@@ -51,6 +61,9 @@ static FROM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^From: (.*?) \(
 pub fn parse_turn(text: &str) -> Option<Turn> {
     let mut turn = Turn::default();
     for block in BLOCK.captures_iter(text) {
+        if block[1] != block[3] {
+            continue;
+        }
         let body = &block[2];
         match &block[1] {
             "context" => {
@@ -63,18 +76,24 @@ pub fn parse_turn(text: &str) -> Option<Turn> {
                 }
             }
             "conversation-context" => turn.history.extend(parse_history(body)),
-            "buzz-event" => {
+            tag => {
+                let lines: Vec<Line> = EVENT_SPLIT.split(body).filter_map(parse_event).collect();
+                if lines.is_empty() {
+                    continue;
+                }
                 if turn.route.channel_id.is_none() {
                     if let Some(c) = CHANNEL.captures(body) {
                         turn.route.channel_name = Some(c[1].to_string());
                         turn.route.channel_id = Some(c[2].to_string());
                     }
                 }
-                if let Some(line) = parse_event(body) {
-                    turn.events.push(line);
+                if tag.starts_with("what-you-were") || tag.starts_with("previous-request") {
+                    turn.superseded |= tag.starts_with("previous-request");
+                    turn.interrupted.extend(lines);
+                } else {
+                    turn.events.extend(lines);
                 }
             }
-            _ => {}
         }
     }
     (!turn.events.is_empty()).then_some(turn)
@@ -131,6 +150,17 @@ pub fn render_for_model(turn: &Turn, first_turn: bool) -> String {
             out.push_str(&format!("{}: {}\n", l.from, l.content));
         }
         out.push('\n');
+    }
+    if !turn.interrupted.is_empty() {
+        out.push_str(&format!("You were still working on this from {place} when a new message came in:\n"));
+        for l in &turn.interrupted {
+            out.push_str(&format!("{}: {}\n", l.from, l.content));
+        }
+        out.push_str(if turn.superseded {
+            "Drop that; the new message replaces it.\n\n"
+        } else {
+            "Finish it if it isn't done (check before repeating an action), and also answer the new message.\n\n"
+        });
     }
     out.push_str(&format!("New message in {place}:\n"));
     for l in &turn.events {
@@ -223,6 +253,42 @@ Parsed: mentions=[Cobble (ddac)]
         let t = parse_turn(&dm).unwrap();
         assert_eq!(t.route.reply_to, None);
         assert!(render_for_model(&t, false).starts_with("New message in a direct message:"));
+    }
+
+    #[test]
+    fn merged_turn_after_cancel() {
+        let event = |n: u32, text: &str| {
+            format!(
+                "--- Event {n} (@mention) ---\nEvent ID: {id}\nChannel: DM (#11111111-2222-3333-4444-555555555555)\nKind: 9\nFrom: Jack (npub: npub1abc, hex: {hex})\nTime: 2026-12-01T19:00:42+00:00\nContent: {text}\nTags: []",
+                id = "b".repeat(64),
+                hex = "a".repeat(64),
+            )
+        };
+        let merged = format!(
+            "<context>\nChannel: DM (#11111111-2222-3333-4444-555555555555)\n</context>\n\
+             <what-you-were-working-on>\n{}\n</what-you-were-working-on>\n\
+             <new-message-arrived-while-you-were-working count=\"1\">\n{}\n</new-message-arrived-while-you-were-working>\n\
+             Note: A new message arrived while you were working.",
+            event(1, "turn off the kitchen lights"),
+            event(1, "and the office fan light")
+        );
+        let t = parse_turn(&merged).unwrap();
+        assert_eq!(t.route.channel_id.as_deref(), Some("11111111-2222-3333-4444-555555555555"));
+        assert_eq!(t.interrupted, vec![Line { from: "Jack".into(), content: "turn off the kitchen lights".into() }]);
+        assert_eq!(t.events, vec![Line { from: "Jack".into(), content: "and the office fan light".into() }]);
+        let r = render_for_model(&t, false);
+        assert!(r.contains("still working on this from a direct message"));
+        assert!(r.ends_with("New message in a direct message:\nJack: and the office fan light\n"));
+    }
+
+    #[test]
+    fn multi_event_batch() {
+        let body = CHANNEL_TURN
+            .replace("<buzz-event type=\"@mention\">\n", "<buzz-events count=\"2\">\n--- Event 1 (@mention) ---\n")
+            .replace("</buzz-event>", "\n--- Event 2 (@mention) ---\nFrom: Jack (npub: x, hex: y)\nContent: second\nTags: []\n</buzz-events>");
+        let t = parse_turn(&body).unwrap();
+        assert_eq!(t.events.len(), 2);
+        assert_eq!(t.events[1].content, "second");
     }
 
     #[test]
