@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{stdio_extension, trim_history, Agent, Session};
+use crate::agent::{extension_config, stdio_extension, trim_history, Agent, Session};
 use crate::buzz::{self, Route, NO_REPLY};
 use crate::config::Config;
 
@@ -149,7 +149,7 @@ impl Server {
             .cfg
             .extensions
             .iter()
-            .map(|e| stdio_extension(&e.name, &e.cmd, &e.args, e.env.clone(), e.timeout_secs))
+            .map(extension_config)
             .collect();
         // MCP servers the client passes (stdio only).
         for server in params.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {

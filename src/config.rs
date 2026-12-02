@@ -32,17 +32,63 @@ pub struct Config {
     pub publish: bool,
 }
 
-/// One stdio MCP server, as written in the extensions file.
+/// One MCP server, as written in the extensions file: either a local process
+/// (`cmd`, `args`, `env`) or a streamable-HTTP server (`url`, `headers`).
+/// `${VAR}` in `url` and header values is filled in from the agent's
+/// environment at startup, so secrets stay out of the file.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExtensionEntry {
     pub name: String,
-    pub cmd: String,
+    #[serde(default)]
+    pub cmd: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    /// Only offer these tools to the model (all when empty).
+    #[serde(default)]
+    pub tools: Vec<String>,
     #[serde(default = "default_ext_timeout")]
     pub timeout_secs: u64,
+}
+
+impl ExtensionEntry {
+    fn validate_and_expand(mut self) -> Result<Self> {
+        match (&self.cmd, &self.url) {
+            (Some(_), None) | (None, Some(_)) => {}
+            _ => anyhow::bail!("extension {:?}: set exactly one of `cmd` or `url`", self.name),
+        }
+        let name = self.name.clone();
+        let ctx = |what: &str| format!("extension {name:?}, {what}");
+        if let Some(url) = &self.url {
+            self.url = Some(expand_env(url).with_context(|| ctx("url"))?);
+        }
+        for (k, v) in self.headers.iter_mut() {
+            *v = expand_env(v).with_context(|| ctx(&format!("header {k}")))?;
+        }
+        Ok(self)
+    }
+}
+
+/// Replace `${VAR}` with the variable's value; an unset variable is an error.
+fn expand_env(s: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let end = after.find('}').context("unclosed ${")?;
+        let name = &after[..end];
+        out.push_str(&var(name).with_context(|| format!("${{{name}}} is not set"))?);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn default_ext_timeout() -> u64 {
@@ -74,8 +120,12 @@ impl Config {
                 let path = PathBuf::from(path);
                 let text = std::fs::read_to_string(&path)
                     .with_context(|| format!("reading extensions file {}", path.display()))?;
-                serde_json::from_str(&text)
-                    .with_context(|| format!("parsing extensions file {}", path.display()))?
+                let entries: Vec<ExtensionEntry> = serde_json::from_str(&text)
+                    .with_context(|| format!("parsing extensions file {}", path.display()))?;
+                entries
+                    .into_iter()
+                    .map(ExtensionEntry::validate_and_expand)
+                    .collect::<Result<_>>()?
             }
         };
         Ok(Self {
@@ -92,5 +142,27 @@ impl Config {
             buzz_cli: var("OI_BUZZ_CLI").unwrap_or_else(|| "buzz".into()),
             publish: parse("OI_BUZZ_PUBLISH", true)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_env_in_headers() {
+        std::env::set_var("OI_BUZZ_TEST_TOKEN", "t0k");
+        assert_eq!(expand_env("Bearer ${OI_BUZZ_TEST_TOKEN}").unwrap(), "Bearer t0k");
+        assert_eq!(expand_env("no vars").unwrap(), "no vars");
+        assert!(expand_env("${OI_BUZZ_TEST_UNSET_VAR}").is_err());
+    }
+
+    #[test]
+    fn entry_needs_cmd_or_url() {
+        let e: ExtensionEntry = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(e.validate_and_expand().is_err());
+        let e: ExtensionEntry =
+            serde_json::from_str(r#"{"name":"x","url":"http://h/mcp","tools":["a"]}"#).unwrap();
+        assert!(e.validate_and_expand().is_ok());
     }
 }

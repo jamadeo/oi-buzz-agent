@@ -257,6 +257,28 @@ impl ExtensionSource<Session, ExtensionConfig> for Extensions {
     }
 }
 
+/// The oi-kit config for one entry of the extensions file.
+pub fn extension_config(e: &crate::config::ExtensionEntry) -> ExtensionConfig {
+    let mut config = match (&e.cmd, &e.url) {
+        (Some(cmd), _) => stdio_extension(&e.name, cmd, &e.args, e.env.clone(), e.timeout_secs),
+        (None, Some(url)) => {
+            let mut c = ExtensionConfig::streamable_http(e.name.as_str(), url.as_str(), "", e.timeout_secs);
+            if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
+                *headers = e.headers.clone();
+            }
+            c
+        }
+        (None, None) => unreachable!("validated in Config::from_env"),
+    };
+    if !e.tools.is_empty() {
+        match &mut config {
+            ExtensionConfig::Stdio { available_tools, .. }
+            | ExtensionConfig::StreamableHttp { available_tools, .. } => *available_tools = e.tools.clone(),
+        }
+    }
+    config
+}
+
 pub fn stdio_extension(
     name: &str,
     cmd: &str,
